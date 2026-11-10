@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     ring_buffer_seconds: float = 10.0
     wake_word_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
     input_device_index: int | None = 8
+    pre_roll_seconds: float = 1.0
 
     # Paths
     allowed_file_roots: list[Path] = Field(default_factory=list)

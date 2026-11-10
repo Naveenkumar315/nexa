@@ -5,3 +5,6 @@ pydantic-settings
 structlog
 sounddevice
 numpy
+openwakeword
+onnxruntime
+truststore
