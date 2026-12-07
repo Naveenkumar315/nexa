@@ -16,6 +16,7 @@ from app.audio.vad import SpeechDetector
 from app.audio.wake_word import WakeWordDetector
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
+from app.stt.transcriber import from_settings as load_transcriber
 
 log = get_logger(__name__)
 
@@ -61,6 +62,7 @@ def main() -> None:
     detector = WakeWordDetector(threshold=settings.wake_word_threshold)
     detector.reset()
     speech = SpeechDetector()
+    transcriber = load_transcriber()
 
     recordings = settings.data_dir / "recordings"
     pre_roll = int(settings.pre_roll_seconds * settings.sample_rate)
@@ -144,13 +146,26 @@ def main() -> None:
                 else:
                     commands += 1
                     out = recordings / f"command_{clip}.wav"
-                    save_wav(out, np.concatenate(command), settings.sample_rate)
-                    print(f"\n  <<< COMMAND  {seconds:.1f}s ({reason})  saved {out.name}\n")
+                    audio = np.concatenate(command)
+                    save_wav(out, audio, settings.sample_rate)
+                    print(f"\n  <<< COMMAND  {seconds:.1f}s ({reason})  saved {out.name}")
                     log.info(
                         "command.recorded",
                         seconds=round(seconds, 1),
                         reason=str(reason),
                         file=out.name,
+                    )
+
+                    # Blocks the loop for a second or two. Frames keep queuing in the
+                    # Microphone meanwhile (up to 16 s), so no audio is lost.
+                    transcript = transcriber.transcribe(audio, settings.sample_rate)
+                    heard = transcript.text or "(no words recognised)"
+                    print(f'  >>> YOU SAID  "{heard}"  ({transcript.elapsed_seconds:.1f}s)\n')
+                    log.info(
+                        "command.transcribed",
+                        text=transcript.text,
+                        file=out.name,
+                        seconds=round(transcript.elapsed_seconds, 2),
                     )
 
                 # Back to waiting for the wake word, with fresh model state.

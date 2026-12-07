@@ -8,3 +8,4 @@ numpy
 openwakeword
 onnxruntime
 truststore
+faster-whisper

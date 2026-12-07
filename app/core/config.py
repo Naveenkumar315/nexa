@@ -45,18 +45,31 @@ class Settings(BaseSettings):
     command_start_timeout_seconds: float = Field(default=4.0, gt=0)
     max_command_seconds: float = Field(default=15.0, gt=0)
 
+    # Speech-to-text (faster-whisper, on the CPU)
+    stt_model: str = "small"
+    # Language code such as "en"; empty means detect it from each recording.
+    stt_language: str | None = "en"
+    stt_compute_type: str = "int8"
+    stt_beam_size: int = Field(default=5, ge=1)
+
     # Paths
     allowed_file_roots: list[Path] = Field(default_factory=list)
     project_root: Path = PROJECT_ROOT
     data_dir: Path = PROJECT_ROOT / "data"
     logs_dir: Path = PROJECT_ROOT / "logs"
+    models_dir: Path = PROJECT_ROOT / "data" / "models"
 
     @field_validator("log_level", mode="before")
     @classmethod
     def _upper_log_level(cls, v: object) -> object:
         return v.upper() if isinstance(v, str) else v
 
-    @field_validator("project_root", "data_dir", "logs_dir")
+    @field_validator("stt_language", mode="before")
+    @classmethod
+    def _blank_language_is_auto(cls, v: object) -> object:
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @field_validator("project_root", "data_dir", "logs_dir", "models_dir")
     @classmethod
     def _absolute_path(cls, v: Path) -> Path:
         return v if v.is_absolute() else (PROJECT_ROOT / v).resolve()
