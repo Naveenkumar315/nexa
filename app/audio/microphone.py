@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import sounddevice as sd
 
+from app.audio.devices import resolve_input_device
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 
@@ -98,10 +99,17 @@ def main(seconds: float = 5.0) -> None:
     target_frames = int(seconds * settings.sample_rate / settings.frame_size)
     collected: list[np.ndarray] = []
 
-    print(f"\nRecording {seconds:.0f}s on device {settings.input_device_index}. Say something.\n")
+    device = resolve_input_device(
+        settings.input_device_name,
+        settings.input_device_index,
+        settings.sample_rate,
+        settings.channels,
+    )
+    label = f"{device.index} ({device.name})" if device else "Windows default"
+    print(f"\nRecording {seconds:.0f}s on {label}. Say something.\n")
 
     with Microphone(
-        device=settings.input_device_index,
+        device=device.index if device else None,
         samplerate=settings.sample_rate,
         channels=settings.channels,
         frame_size=settings.frame_size,

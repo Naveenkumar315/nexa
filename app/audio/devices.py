@@ -60,6 +60,55 @@ def default_input_index() -> int | None:
     return index if isinstance(index, int) and index >= 0 else None
 
 
+# When one physical mic shows up under several host APIs, try them in this order.
+# DirectSound and MME resample to 16 kHz for us; WASAPI shared mode usually refuses.
+_HOSTAPI_PREFERENCE = ("Windows DirectSound", "MME", "Windows WASAPI", "Windows WDM-KS")
+
+
+def _hostapi_rank(device: AudioDevice) -> int:
+    try:
+        return _HOSTAPI_PREFERENCE.index(device.hostapi_name)
+    except ValueError:
+        return len(_HOSTAPI_PREFERENCE)
+
+
+def resolve_input_device(
+    name: str | None,
+    index: int | None,
+    samplerate: int,
+    channels: int,
+) -> AudioDevice | None:
+    """Pick the input device to record from.
+
+    Device indexes change whenever hardware is plugged in or removed, so the
+    name is the reliable key. Order of preference:
+      1. `index`, if set and it can record in the required format
+      2. the first device whose name contains `name` (case-insensitive)
+      3. None, meaning the Windows default input
+    """
+    devices = list_input_devices()
+
+    if index is not None:
+        match = next((d for d in devices if d.index == index), None)
+        if match and supports(match.index, samplerate, channels):
+            return match
+        log.warning("device.index_unusable", index=index)
+
+    if name:
+        wanted = name.casefold()
+        candidates = sorted(
+            (d for d in devices if wanted in d.name.casefold()),
+            key=_hostapi_rank,
+        )
+        for device in candidates:
+            if supports(device.index, samplerate, channels):
+                return device
+        log.warning("device.name_not_found", name=name)
+
+    log.info("device.using_windows_default")
+    return None
+
+
 def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)

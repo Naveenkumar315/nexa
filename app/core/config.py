@@ -32,7 +32,11 @@ class Settings(BaseSettings):
     frame_size: int = 1280
     ring_buffer_seconds: float = 10.0
     wake_word_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
-    input_device_index: int | None = 8
+    # Matched against device names (case-insensitive substring). Falls back to the
+    # Windows default mic when nothing matches, e.g. the headset is unplugged.
+    input_device_name: str | None = "Plantronics"
+    # Optional hard override. Indexes shift when devices change, so prefer the name.
+    input_device_index: int | None = None
     pre_roll_seconds: float = 1.0
 
     # Paths
