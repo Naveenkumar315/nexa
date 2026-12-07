@@ -1,11 +1,18 @@
+"""Listen for the wake word, then record the spoken command that follows it.
+
+Run with: python -m app.audio.listener
+"""
+
 import wave
 from pathlib import Path
 
 import numpy as np
 
 from app.audio.devices import resolve_input_device
+from app.audio.endpointer import Endpointer, EndReason
 from app.audio.microphone import Microphone, rms_dbfs
 from app.audio.ring_buffer import RingBuffer
+from app.audio.vad import SpeechDetector
 from app.audio.wake_word import WakeWordDetector
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
@@ -20,6 +27,20 @@ def save_wav(path: Path, audio: np.ndarray, samplerate: int, channels: int = 1) 
         wav.setsampwidth(2)
         wav.setframerate(samplerate)
         wav.writeframes(audio.tobytes())
+
+
+def next_file_number(folder: Path) -> int:
+    """One more than the highest NNN in detect_NNN.wav / command_NNN.wav, or 1.
+
+    Numbering carries on across runs, so a new session never overwrites old clips.
+    """
+    numbers = [
+        int(stem.rsplit("_", 1)[1])
+        for path in folder.glob("*_*.wav")
+        if (stem := path.stem).startswith(("detect_", "command_"))
+        and stem.rsplit("_", 1)[1].isdigit()
+    ]
+    return max(numbers, default=0) + 1
 
 
 def main() -> None:
@@ -39,17 +60,26 @@ def main() -> None:
 
     detector = WakeWordDetector(threshold=settings.wake_word_threshold)
     detector.reset()
+    speech = SpeechDetector()
 
+    recordings = settings.data_dir / "recordings"
     pre_roll = int(settings.pre_roll_seconds * settings.sample_rate)
-    cooldown_frames = int(2.0 * settings.sample_rate / settings.frame_size)
-    since_detection = cooldown_frames
+    frame_seconds = settings.frame_size / settings.sample_rate
+    file_number = next_file_number(recordings)
     detections = 0
+    commands = 0
     peak = 0.0
+
+    # While a command is being recorded these hold its frames and its endpointer;
+    # otherwise both are None and we are waiting for the wake word.
+    command: list[np.ndarray] | None = None
+    endpointer: Endpointer | None = None
+    clip = ""  # the NNN shared by this wake word's detect_ and command_ files
 
     print(f"\nDevice:    {label}")
     print(f"Threshold: {settings.wake_word_threshold}")
-    print(f"Pre-roll:  {settings.pre_roll_seconds}s")
-    print("\nListening. Ctrl+C to stop.\n")
+    print(f"Silence:   {settings.end_silence_seconds}s ends a command")
+    print("\nSay the wake word, then your command. Ctrl+C to stop.\n")
 
     with Microphone(
         device=device.index if device else None,
@@ -60,35 +90,80 @@ def main() -> None:
         try:
             for frame in mic.frames(timeout=5.0):
                 buffer.write(frame)
-                score = detector.score(frame)
-                since_detection += 1
-                peak = max(peak, score)
-
                 db = rms_dbfs(frame)
-                bars = int(score * 30)
+
+                if command is None:
+                    score = detector.score(frame)
+                    peak = max(peak, score)
+                    bars = int(score * 30)
+                    print(
+                        f"\r{db:6.1f}dB  {score:5.3f} |{'#' * bars:<30}| "
+                        f"peak={peak:.3f} hits={detections}   ",
+                        end="",
+                        flush=True,
+                    )
+
+                    if score >= settings.wake_word_threshold:
+                        detections += 1
+                        clip = f"{file_number:03d}"
+                        file_number += 1
+                        out = recordings / f"detect_{clip}.wav"
+                        save_wav(out, buffer.read_last(pre_roll), settings.sample_rate)
+                        print(f"\n  >>> DETECTED  score={score:.3f}  listening for command...\n")
+                        log.info("wakeword.detected", score=round(score, 3), file=out.name)
+
+                        command = []
+                        endpointer = Endpointer(
+                            frame_seconds=frame_seconds,
+                            speech_threshold=settings.vad_threshold,
+                            end_silence_seconds=settings.end_silence_seconds,
+                            start_timeout_seconds=settings.command_start_timeout_seconds,
+                            max_seconds=settings.max_command_seconds,
+                        )
+                        speech.reset()
+                    continue
+
+                # Recording a command.
+                command.append(frame)
+                prob = speech.probability(frame)
+                reason = endpointer.update(prob)
+                bars = int(prob * 30)
                 print(
-                    f"\r{db:6.1f}dB  {score:5.3f} |{'#' * bars:<30}| "
-                    f"peak={peak:.3f} hits={detections}",
+                    f"\r{db:6.1f}dB  REC {len(command) * frame_seconds:4.1f}s "
+                    f"speech={prob:4.2f} |{'#' * bars:<30}|   ",
                     end="",
                     flush=True,
                 )
+                if reason is None:
+                    continue
 
-                if score >= settings.wake_word_threshold and since_detection >= cooldown_frames:
-                    detections += 1
-                    since_detection = 0
+                seconds = len(command) * frame_seconds
+                if reason is EndReason.NO_SPEECH:
+                    print("\n  ... no command heard, back to waiting for the wake word\n")
+                    log.info("command.none", waited=round(seconds, 1))
+                else:
+                    commands += 1
+                    out = recordings / f"command_{clip}.wav"
+                    save_wav(out, np.concatenate(command), settings.sample_rate)
+                    print(f"\n  <<< COMMAND  {seconds:.1f}s ({reason})  saved {out.name}\n")
+                    log.info(
+                        "command.recorded",
+                        seconds=round(seconds, 1),
+                        reason=str(reason),
+                        file=out.name,
+                    )
 
-                    captured = buffer.read_last(pre_roll)
-                    out = settings.data_dir / "recordings" / f"detect_{detections:03d}.wav"
-                    save_wav(out, captured, settings.sample_rate, settings.channels)
-
-                    print(f"\n  >>> DETECTED  score={score:.3f}  saved {out.name}\n")
-                    log.info("wakeword.detected", score=round(score, 3), file=out.name)
+                # Back to waiting for the wake word, with fresh model state.
+                command = None
+                endpointer = None
+                detector.reset()
 
         except KeyboardInterrupt:
             print("\n")
 
-    print(f"Total detections: {detections}")
-    print(f"Session peak:     {peak:.3f}\n")
+    print(f"Wake words:   {detections}")
+    print(f"Commands:     {commands}")
+    print(f"Session peak: {peak:.3f}\n")
 
 
 if __name__ == "__main__":

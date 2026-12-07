@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     input_device_index: int | None = None
     pre_roll_seconds: float = 1.0
 
+    # Recording the command after the wake word
+    vad_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
+    end_silence_seconds: float = Field(default=1.0, gt=0)
+    command_start_timeout_seconds: float = Field(default=4.0, gt=0)
+    max_command_seconds: float = Field(default=15.0, gt=0)
+
     # Paths
     allowed_file_roots: list[Path] = Field(default_factory=list)
     project_root: Path = PROJECT_ROOT
