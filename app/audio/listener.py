@@ -3,16 +3,13 @@
 Run with: python -m app.audio.listener
 """
 
-import wave
-from datetime import datetime
-from pathlib import Path
-
 import numpy as np
 
 from app.audio.chime import play_chime
 from app.audio.devices import resolve_input_device
 from app.audio.endpointer import Endpointer, EndReason
 from app.audio.microphone import Microphone, rms_dbfs
+from app.audio.recordings import log_transcript, next_file_number, save_wav
 from app.audio.ring_buffer import RingBuffer
 from app.audio.vad import SpeechDetector
 from app.audio.wake_word import WakeWordDetector
@@ -23,37 +20,6 @@ from app.stt.cleanup import clean_transcript
 from app.stt.factory import build_transcriber
 
 log = get_logger(__name__)
-
-
-def save_wav(path: Path, audio: np.ndarray, samplerate: int, channels: int = 1) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(path), "wb") as wav:
-        wav.setnchannels(channels)
-        wav.setsampwidth(2)
-        wav.setframerate(samplerate)
-        wav.writeframes(audio.tobytes())
-
-
-def next_file_number(folder: Path) -> int:
-    """One more than the highest NNN in detect_NNN.wav / command_NNN.wav, or 1.
-
-    Numbering carries on across runs, so a new session never overwrites old clips.
-    """
-    numbers = [
-        int(stem.rsplit("_", 1)[1])
-        for path in folder.glob("*_*.wav")
-        if (stem := path.stem).startswith(("detect_", "command_"))
-        and stem.rsplit("_", 1)[1].isdigit()
-    ]
-    return max(numbers, default=0) + 1
-
-
-def log_transcript(path: Path, wav_name: str, text: str, seconds: float, engine: str) -> None:
-    """Append one line per command, so every result can be read back later."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with path.open("a", encoding="utf-8") as f:
-        f.write(f'{stamp}  {wav_name}  {seconds:4.1f}s  {engine:<5}  "{text}"\n')
 
 
 def main() -> None:

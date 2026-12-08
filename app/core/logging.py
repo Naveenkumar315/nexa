@@ -1,11 +1,18 @@
 """Structured, event-style logging via structlog."""
 
 import logging
+import sys
 
 import structlog
 
 
 def configure_logging(level: str = "INFO") -> None:
+    # A Windows console on code page 1252 cannot show every character an LLM
+    # writes (e.g. a non-breaking hyphen); print a "?" instead of crashing.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="replace")
     level_num = logging.getLevelNamesMapping().get(level.upper(), logging.INFO)
     structlog.configure(
         processors=[

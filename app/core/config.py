@@ -72,6 +72,48 @@ class Settings(BaseSettings):
     stt_compute_type: str = "int8"
     stt_beam_size: int = Field(default=5, ge=1)
 
+    # LLM ("the brain"). Both providers have a free tier; with LLM_FALLBACK the
+    # other one answers when the first fails. Groq retires models often: when one
+    # goes, set LLM_GROQ_MODEL to its replacement (console.groq.com/docs/deprecations).
+    llm_provider: Literal["groq", "gemini"] = "groq"
+    llm_fallback: bool = True
+    llm_groq_model: str = "openai/gpt-oss-120b"
+    # How hard a reasoning model thinks before answering: low, medium or high.
+    # Low keeps voice replies fast. Blank for models that do not reason.
+    llm_groq_reasoning_effort: str | None = "low"
+    llm_gemini_model: str = "gemini-flash-latest"
+    llm_gemini_reasoning_effort: str | None = "low"
+    llm_temperature: float = Field(default=0.4, ge=0.0, le=2.0)
+    llm_max_tokens: int = Field(default=1024, ge=64)
+    llm_timeout_seconds: float = Field(default=15.0, gt=0)
+    llm_max_retries: int = Field(default=1, ge=0)
+    # Conversation memory: the last N exchanges, forgotten after a quiet spell.
+    chat_history_turns: int = Field(default=6, ge=0)
+    chat_forget_after_minutes: float = Field(default=5.0, gt=0)
+    # Used when you ask for the weather without naming a city, e.g. "Chennai".
+    home_city: str | None = None
+
+    # Text-to-speech. "edge" = Microsoft Edge online voices (free, no key), with
+    # Piper (offline) as the fallback; "piper" = offline only.
+    tts_provider: Literal["edge", "piper"] = "edge"
+    tts_fallback: bool = True
+    # en-IN-NeerjaNeural (female) or en-IN-PrabhatNeural (male) for Indian English.
+    tts_edge_voice: str = "en-IN-NeerjaNeural"
+    # Speaking speed relative to normal, e.g. "+10%" or "-5%".
+    tts_edge_rate: str = Field(default="+0%", pattern=r"^[+-]\d{1,3}%$")
+    tts_timeout_seconds: float = Field(default=8.0, gt=0)
+    # Offline voice, downloaded by scripts/download_models.py.
+    tts_piper_voice: str = "en_US-lessac-medium"
+    # Part of the speaker/headset name. Empty = the Windows default output.
+    output_device_name: str | None = None
+
+    # Conversation loop
+    # After Jarvis answers, keep listening this long for a follow-up without the
+    # wake word (0 = always say the wake word).
+    follow_up_seconds: float = Field(default=5.0, ge=0)
+    # Saying the wake word while Jarvis is talking stops it and listens again.
+    barge_in: bool = True
+
     # API keys. Only ever set in .env, never in code. SecretStr keeps them out of
     # logs and reprs; read one with .get_secret_value() at the point of use.
     groq_api_key: SecretStr | None = None
@@ -89,7 +131,14 @@ class Settings(BaseSettings):
     def _upper_log_level(cls, v: object) -> object:
         return v.upper() if isinstance(v, str) else v
 
-    @field_validator("stt_prompt", mode="before")
+    @field_validator(
+        "stt_prompt",
+        "home_city",
+        "llm_groq_reasoning_effort",
+        "llm_gemini_reasoning_effort",
+        "output_device_name",
+        mode="before",
+    )
     @classmethod
     def _blank_is_none(cls, v: object) -> object:
         return None if isinstance(v, str) and not v.strip() else v

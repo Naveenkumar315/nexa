@@ -15,6 +15,7 @@ class AudioDevice:
     max_input_channels: int
     default_samplerate: float
     hostapi_name: str
+    max_output_channels: int = 0
 
 
 def list_input_devices() -> list[AudioDevice]:
@@ -32,9 +33,27 @@ def list_input_devices() -> list[AudioDevice]:
                 max_input_channels=device["max_input_channels"],
                 default_samplerate=device["default_samplerate"],
                 hostapi_name=hostapis[device["hostapi"]]["name"],
+                max_output_channels=device["max_output_channels"],
             )
         )
     return found
+
+
+def list_output_devices() -> list[AudioDevice]:
+    """Every device on this machine that can play sound."""
+    hostapis = sd.query_hostapis()
+    return [
+        AudioDevice(
+            index=index,
+            name=device["name"],
+            max_input_channels=device["max_input_channels"],
+            default_samplerate=device["default_samplerate"],
+            hostapi_name=hostapis[device["hostapi"]]["name"],
+            max_output_channels=device["max_output_channels"],
+        )
+        for index, device in enumerate(sd.query_devices())
+        if device["max_output_channels"] >= 1
+    ]
 
 
 def supports(device_index: int, samplerate: int, channels: int) -> bool:
@@ -106,6 +125,32 @@ def resolve_input_device(
         log.warning("device.name_not_found", name=name)
 
     log.info("device.using_windows_default")
+    return None
+
+
+def resolve_output_device(name: str | None) -> AudioDevice | None:
+    """The first speaker/headset whose name contains `name` (case-insensitive) and
+    that can play mono audio at its own rate, or None for the Windows default."""
+    if not name:
+        return None
+    wanted = name.casefold()
+    candidates = sorted(
+        (d for d in list_output_devices() if wanted in d.name.casefold()),
+        key=_hostapi_rank,
+    )
+    for device in candidates:
+        try:
+            sd.check_output_settings(
+                device=device.index,
+                samplerate=device.default_samplerate,
+                channels=1,
+                dtype="float32",
+            )
+        except Exception as exc:  # noqa: BLE001 - PortAudio raises many types; all mean "no"
+            log.debug("device.output_unsupported", index=device.index, error=str(exc))
+            continue
+        return device
+    log.warning("device.output_name_not_found", name=name)
     return None
 
 

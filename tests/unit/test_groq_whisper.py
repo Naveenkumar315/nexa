@@ -6,8 +6,9 @@ import httpx
 import numpy as np
 import pytest
 
+from app.core.service import RATE_LIMIT_COOLDOWN_SECONDS
 from app.stt.base import TranscriptionError
-from app.stt.groq_whisper import API_URL, RATE_LIMIT_COOLDOWN_SECONDS, GroqWhisper
+from app.stt.groq_whisper import API_URL, GroqWhisper
 
 AUDIO = np.zeros(16_000, dtype=np.int16)  # one second
 

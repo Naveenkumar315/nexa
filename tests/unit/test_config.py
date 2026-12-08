@@ -1,6 +1,6 @@
 import pytest
 
-from app.core.config import Settings
+from app.core.config import PROJECT_ROOT, Settings
 
 
 def make(**overrides) -> Settings:
@@ -41,3 +41,37 @@ def test_language_is_normalised(value, expected):
 
 def test_blank_prompt_means_none():
     assert make(stt_prompt="  ").stt_prompt is None
+
+
+@pytest.mark.parametrize("field", ["home_city", "llm_groq_reasoning_effort", "output_device_name"])
+def test_blank_optional_text_means_none(field):
+    assert getattr(make(**{field: "   "}), field) is None
+
+
+def test_phase3_defaults():
+    s = make()
+    assert s.llm_provider == "groq"
+    assert s.llm_groq_model == "openai/gpt-oss-120b"
+    assert s.tts_provider == "edge"
+    assert s.home_city is None
+    assert s.follow_up_seconds == 5.0
+    assert s.barge_in is True
+
+
+@pytest.mark.parametrize("rate", ["+0%", "+10%", "-5%", "+100%"])
+def test_edge_rate_accepts_signed_percent(rate):
+    assert make(tts_edge_rate=rate).tts_edge_rate == rate
+
+
+@pytest.mark.parametrize("rate", ["10%", "+10", "fast", "+1000%"])
+def test_edge_rate_rejects_anything_else(rate):
+    with pytest.raises(ValueError):
+        make(tts_edge_rate=rate)
+
+
+def test_env_example_loads():
+    # Every variable in .env.example must parse; the keys in it are blank.
+    s = Settings(_env_file=PROJECT_ROOT / ".env.example")
+    assert s.groq_api_key is None
+    assert s.gemini_api_key is None
+    assert s.home_city is None

@@ -4,9 +4,10 @@ A voice assistant that runs on a Windows laptop. Say **"Hey Jarvis"**, speak a c
 Nexa transcribes it, routes it to the right AI agent, and speaks the answer back.
 
 Built on free tiers only: openWakeWord, Silero VAD, Whisper (Groq + local faster-whisper),
-Llama 3.3 / Gemini, LangGraph, Edge TTS, FastAPI and SQLite.
+gpt-oss-120b on Groq / Gemini, Edge TTS + Piper, LangGraph, FastAPI and SQLite.
 
-> **Status:** in development. Wake word, command recording and speech-to-text work.
+> **Status:** in development. You can talk to Jarvis: wake word, speech-to-text, LLM answers
+> with a live weather tool, spoken replies, follow-up questions and interruptions all work.
 > See [Roadmap](#roadmap).
 
 <!-- TODO (Phase 8): demo video / GIF here -->
@@ -55,25 +56,95 @@ python scripts/download_models.py
 
 All keys live in `.env`, which is git-ignored. Both have free tiers.
 
-| Variable         | Used for                  | Get one                              |
-|------------------|---------------------------|--------------------------------------|
-| `GROQ_API_KEY`   | Whisper STT, Llama 3.3    | https://console.groq.com/keys        |
-| `GEMINI_API_KEY` | Fallback LLM              | https://aistudio.google.com/apikey   |
+| Variable         | Used for                       | Get one                              |
+|------------------|--------------------------------|--------------------------------------|
+| `GROQ_API_KEY`   | Whisper STT, the LLM           | https://console.groq.com/keys        |
+| `GEMINI_API_KEY` | Fallback LLM (optional)        | https://aistudio.google.com/apikey   |
+
+The weather tool (Open-Meteo) and the Edge voices need no key.
 
 ## Usage
 
 ```powershell
-python -m app.audio.devices       # list microphones; set INPUT_DEVICE_NAME in .env
-python -m app.audio.microphone    # record 5 s to check levels
-python -m app.audio.chime         # play the wake chime
-python -m app.audio.listener      # wake word -> chime -> record -> transcribe
-python -m app.stt                 # re-transcribe the newest saved command
-python scripts/compare_stt.py     # Groq vs local Whisper on every saved command
-uvicorn app.main:app --port 8765  # API server (health check at /api/health)
+python -m app.assistant              # talk to Jarvis: "Hey Jarvis" -> chime -> ask
+python -m app.assistant --text       # type instead of speaking (Jarvis still talks)
+python -m app.assistant --text --mute  # text only, no voice
+```
+
+Pieces on their own:
+
+```powershell
+python -m app.audio.devices          # list microphones; set INPUT_DEVICE_NAME in .env
+python -m app.audio.microphone       # record 5 s to check levels
+python -m app.audio.chime            # play the wake chime
+python -m app.audio.listener         # wake word -> record -> transcribe (no answer)
+python -m app.stt                    # re-transcribe the newest saved command
+python -m app.llm "What is RAG?"     # one question to the brain, printed
+python -m app.tts "Hello there"      # hear the voice (add --piper for the offline one)
+python -m app.tools.weather Chennai 1  # the weather tool: city, days ahead
+python scripts/compare_stt.py        # Groq vs local Whisper on every saved command
+uvicorn app.main:app --port 8765     # API server (health check at /api/health)
 ```
 
 Every command is saved to `data/recordings/` and its transcript appended to
 `logs/transcripts.log`, so accuracy can be reviewed afterwards.
+
+## Talking to Jarvis
+
+```
+"Hey Jarvis" -> chime -> "What's the weather in Chennai tomorrow?"
+             -> Jarvis answers out loud -> chime -> "And the day after?"   (no wake word needed)
+             -> 5 s of silence -> back to waiting for "Hey Jarvis"
+```
+
+- **Follow-up window.** After each answer Jarvis listens for `FOLLOW_UP_SECONDS` (5 s) without
+  the wake word, so a conversation flows. It remembers the last few exchanges, so "and the day
+  after?" works; the memory clears after 5 quiet minutes.
+- **Interrupt.** Say "Hey Jarvis" while it is talking: it stops at once and listens.
+- **Say the wake word twice?** "Hey Jarvis... Hey Jarvis" just re-arms the chime instead of
+  giving up.
+- **Honest about limits.** Until the agents arrive (Phase 4), Jarvis says it can't open apps or
+  search the web rather than pretending it did.
+
+How one turn runs, and why it feels quick:
+
+```
+mic loop (main thread)                       worker thread
+  wake word, record, endpoint  ── audio ──►  STT (Groq Whisper, ~0.4 s)
+  keeps listening for                         LLM (gpt-oss-120b on Groq, ~0.4-1 s; tools if needed)
+  "Hey Jarvis" to interrupt                   TTS sentence 1 ─► play ─┐  sentence 2 is synthesized
+                                              TTS sentence 2 ─► queue ┘  while sentence 1 plays
+```
+
+## LLM and tools
+
+The brain is any OpenAI-compatible chat API, so Groq and Gemini share one client, one tool
+format and one error policy.
+
+| | Groq `openai/gpt-oss-120b` | Gemini `gemini-flash-latest` |
+|---|---|---|
+| Role | default | automatic fallback (if `GEMINI_API_KEY` is set) |
+| Measured reply time | ~0.4 s; ~1 s with a tool call | not measured yet |
+
+Groq retired Llama 3.3 70B on its free tier in August 2026; `openai/gpt-oss-120b` is its
+recommended replacement and supports tool calling. When Groq retires a model, the error says
+so and names the setting to change (`LLM_GROQ_MODEL`), and Groq is skipped for the session.
+
+Tools are plain Python functions with a JSON schema (`app/tools/`), so Phase 4's LangGraph
+agents can reuse them. Today there is one: **`get_weather`** (Open-Meteo, free, no key). A tool
+that fails returns the error as text to the model, which tells you, instead of crashing the turn.
+
+## Voice
+
+| | Edge TTS `en-IN-NeerjaNeural` | Piper `en_US-lessac-medium` |
+|---|---|---|
+| Role | default (Indian-English voice) | offline fallback |
+| Time per sentence (measured) | ~0.9-1.5 s | ~0.2 s |
+| Needs internet | yes | no |
+
+Replies are cleaned for speech (no markdown, URLs read as "the link", "31°C" as
+"31 degrees Celsius") and spoken one sentence at a time. Output goes to the Windows default
+speaker, or to `OUTPUT_DEVICE_NAME`.
 
 ## Speech-to-text
 
@@ -125,10 +196,14 @@ ruff check .    # lint
 
 ```
 app/
-  api/      FastAPI routes
-  audio/    microphone, wake word, VAD, endpointing, listener loop
-  core/     settings and logging
-  stt/      speech-to-text: Groq and local engines, fallback chain, cleanup, WER
+  api/        FastAPI routes
+  assistant/  the conversation: loop (state machine), one turn (responder), brain (LLM + tools)
+  audio/      microphone, wake word, VAD, endpointing, player, chime, recordings
+  core/       settings, logging, the shared HTTP client and fallback chain
+  llm/        chat models: one OpenAI-compatible client for Groq and Gemini, fallback
+  stt/        speech-to-text: Groq and local engines, fallback chain, cleanup, WER
+  tools/      tools the LLM can call (weather)
+  tts/        text-to-speech: Edge and Piper voices, fallback, text cleanup
 scripts/    one-off tools (model download, STT comparison)
 tests/      unit tests
 ```
@@ -136,8 +211,8 @@ tests/      unit tests
 ## Roadmap
 
 - [x] **Phase 1:** project structure, config, tooling
-- [ ] **Phase 2:** wake word → record → STT *(Groq + local fallback done; accuracy run pending)*
-- [ ] **Phase 3:** text-to-speech, then STT → LLM → TTS chat
+- [x] **Phase 2:** wake word → record → STT (Groq + local fallback)
+- [x] **Phase 3:** text-to-speech, then STT → LLM → TTS chat, weather tool, follow-ups, barge-in
 - [ ] **Phase 4:** LangGraph router + Hodor and Sam
 - [ ] **Phase 5:** Arya, Varys, Tyrion
 - [ ] **Phase 6:** Bran with scheduling and notifications

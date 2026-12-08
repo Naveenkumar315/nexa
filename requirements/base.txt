@@ -10,3 +10,6 @@ onnxruntime
 truststore
 faster-whisper
 httpx
+edge-tts
+piper-tts
+av
