@@ -4,6 +4,7 @@ Run with: python -m app.audio.listener
 """
 
 import wave
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -44,6 +45,14 @@ def next_file_number(folder: Path) -> int:
     return max(numbers, default=0) + 1
 
 
+def log_transcript(path: Path, wav_name: str, text: str, seconds: float) -> None:
+    """Append one line per command, so every result can be read back later."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with path.open("a", encoding="utf-8") as f:
+        f.write(f'{stamp}  {wav_name}  {seconds:4.1f}s  "{text}"\n')
+
+
 def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
@@ -65,6 +74,7 @@ def main() -> None:
     transcriber = load_transcriber()
 
     recordings = settings.data_dir / "recordings"
+    transcripts = settings.logs_dir / "transcripts.log"
     pre_roll = int(settings.pre_roll_seconds * settings.sample_rate)
     frame_seconds = settings.frame_size / settings.sample_rate
     file_number = next_file_number(recordings)
@@ -81,6 +91,7 @@ def main() -> None:
     print(f"\nDevice:    {label}")
     print(f"Threshold: {settings.wake_word_threshold}")
     print(f"Silence:   {settings.end_silence_seconds}s ends a command")
+    print(f"Results:   {transcripts}")
     print("\nSay the wake word, then your command. Ctrl+C to stop.\n")
 
     with Microphone(
@@ -161,6 +172,7 @@ def main() -> None:
                     transcript = transcriber.transcribe(audio, settings.sample_rate)
                     heard = transcript.text or "(no words recognised)"
                     print(f'  >>> YOU SAID  "{heard}"  ({transcript.elapsed_seconds:.1f}s)\n')
+                    log_transcript(transcripts, out.name, heard, seconds)
                     log.info(
                         "command.transcribed",
                         text=transcript.text,

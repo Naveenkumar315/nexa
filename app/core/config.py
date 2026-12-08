@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # app/core/config.py -> parents[0]=core, [1]=app, [2]=repo root.
@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     stt_compute_type: str = "int8"
     stt_beam_size: int = Field(default=5, ge=1)
 
+    # API keys. Only ever set in .env, never in code. SecretStr keeps them out of
+    # logs and reprs; read one with .get_secret_value() at the point of use.
+    groq_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+
     # Paths
     allowed_file_roots: list[Path] = Field(default_factory=list)
     project_root: Path = PROJECT_ROOT
@@ -67,6 +72,12 @@ class Settings(BaseSettings):
     @field_validator("stt_language", mode="before")
     @classmethod
     def _blank_language_is_auto(cls, v: object) -> object:
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @field_validator("groq_api_key", "gemini_api_key", mode="before")
+    @classmethod
+    def _blank_key_is_unset(cls, v: object) -> object:
+        # `GROQ_API_KEY=` in .env means "not configured", not an empty key.
         return None if isinstance(v, str) and not v.strip() else v
 
     @field_validator("project_root", "data_dir", "logs_dir", "models_dir")
