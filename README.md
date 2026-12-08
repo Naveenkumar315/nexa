@@ -6,7 +6,7 @@ Nexa transcribes it, routes it to the right AI agent, and speaks the answer back
 Built on free tiers only: openWakeWord, Silero VAD, Whisper (Groq + local faster-whisper),
 Llama 3.3 / Gemini, LangGraph, Edge TTS, FastAPI and SQLite.
 
-> **Status:** in development. Wake word, command recording and local speech-to-text work.
+> **Status:** in development. Wake word, command recording and speech-to-text work.
 > See [Roadmap](#roadmap).
 
 <!-- TODO (Phase 8): demo video / GIF here -->
@@ -65,13 +65,49 @@ All keys live in `.env`, which is git-ignored. Both have free tiers.
 ```powershell
 python -m app.audio.devices       # list microphones; set INPUT_DEVICE_NAME in .env
 python -m app.audio.microphone    # record 5 s to check levels
-python -m app.audio.listener      # wake word -> record -> transcribe
-python -m app.stt.transcriber     # re-transcribe the newest saved command
+python -m app.audio.chime         # play the wake chime
+python -m app.audio.listener      # wake word -> chime -> record -> transcribe
+python -m app.stt                 # re-transcribe the newest saved command
+python scripts/compare_stt.py     # Groq vs local Whisper on every saved command
 uvicorn app.main:app --port 8765  # API server (health check at /api/health)
 ```
 
 Every command is saved to `data/recordings/` and its transcript appended to
 `logs/transcripts.log`, so accuracy can be reviewed afterwards.
+
+## Speech-to-text
+
+Accuracy on Indian-English speech is the priority, so Nexa uses Whisper **large-v3** on
+Groq's free API, with **faster-whisper** on the CPU as an offline fallback.
+
+| | Groq `whisper-large-v3` | Local `faster-whisper small` |
+|---|---|---|
+| Latency (measured, 3-5 s commands) | ~0.3 s | ~1.5-2 s |
+| Works offline | no | yes |
+| Cost | free tier | free |
+
+How it stays reliable:
+- **Fallback with cooldown.** If Groq times out, rate-limits or is down, local Whisper answers
+  and Groq is skipped for a while, so an outage costs one slow command, not every command.
+  A rejected API key disables Groq for the session.
+- **Short retries only.** A 5xx or dropped connection is retried once after 0.5 s; a rate
+  limit only if Groq's Retry-After is 2 s or less. Timeouts are not retried.
+- **Never crashes the loop.** Every engine failure, even a garbled reply from a proxy,
+  becomes a fallback, and the API key is scrubbed from every error message.
+- **No invented words.** Whisper makes up phrases ("Thank you.") from noise. A recording
+  only counts as a command after 0.25 s of speech (Silero VAD), and a transcript that just
+  repeats the spelling prompt is dropped.
+- **Spelling prompt.** Agent names and tech terms (Tyrion, LangGraph, Chennai) are passed
+  to Whisper as a hint via `STT_PROMPT`.
+- **Repeated wake word removed.** "Hey Jarvis, open Chrome" becomes "Open Chrome".
+
+### Measuring accuracy
+
+```powershell
+python scripts/compare_stt.py --init   # creates data/eval/expected.csv
+# type what you really said for each file, then:
+python scripts/compare_stt.py          # word error rate (WER) per engine
+```
 
 ## Configuration
 
@@ -92,15 +128,15 @@ app/
   api/      FastAPI routes
   audio/    microphone, wake word, VAD, endpointing, listener loop
   core/     settings and logging
-  stt/      speech-to-text
-scripts/    one-off tools (model download)
+  stt/      speech-to-text: Groq and local engines, fallback chain, cleanup, WER
+scripts/    one-off tools (model download, STT comparison)
 tests/      unit tests
 ```
 
 ## Roadmap
 
 - [x] **Phase 1:** project structure, config, tooling
-- [ ] **Phase 2:** wake word → record → STT *(local Whisper done; Groq Whisper next)*
+- [ ] **Phase 2:** wake word → record → STT *(Groq + local fallback done; accuracy run pending)*
 - [ ] **Phase 3:** text-to-speech, then STT → LLM → TTS chat
 - [ ] **Phase 4:** LangGraph router + Hodor and Sam
 - [ ] **Phase 5:** Arya, Varys, Tyrion

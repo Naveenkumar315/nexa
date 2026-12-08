@@ -15,6 +15,10 @@ class Endpointer:
     Speech in the first `ignore_initial_seconds` is not counted, because the tail of
     the wake word itself often lands there. Without this, "hey jarvis ... <pause> ...
     what time is it" would end during the pause, before the question started.
+
+    The user has only started speaking once `min_speech_seconds` of speech frames
+    have been heard. A knock or cough scores as speech for a frame or two; sent to
+    Whisper, such a clip comes back as an invented phrase ("Thank you.").
     """
 
     def __init__(
@@ -25,6 +29,7 @@ class Endpointer:
         start_timeout_seconds: float = 4.0,
         max_seconds: float = 15.0,
         ignore_initial_seconds: float = 0.3,
+        min_speech_seconds: float = 0.25,
     ) -> None:
         if frame_seconds <= 0:
             raise ValueError("frame_seconds must be positive")
@@ -33,9 +38,15 @@ class Endpointer:
         self._start_timeout = max(1, round(start_timeout_seconds / frame_seconds))
         self._max = max(1, round(max_seconds / frame_seconds))
         self._ignore = round(ignore_initial_seconds / frame_seconds)
+        self._min_speech = max(1, round(min_speech_seconds / frame_seconds))
         self.frames = 0
-        self.heard_speech = False
+        self.speech_frames = 0
         self._silent = 0
+
+    @property
+    def heard_speech(self) -> bool:
+        """True once enough speech has been heard to count as a command."""
+        return self.speech_frames >= self._min_speech
 
     def update(self, speech_probability: float) -> EndReason | None:
         """Record one frame. Returns why the command ended, or None to keep recording."""
@@ -43,7 +54,7 @@ class Endpointer:
 
         if self.frames > self._ignore:
             if speech_probability >= self.speech_threshold:
-                self.heard_speech = True
+                self.speech_frames += 1
                 self._silent = 0
             elif self.heard_speech:
                 self._silent += 1
@@ -53,5 +64,5 @@ class Endpointer:
         if not self.heard_speech and self.frames >= self._start_timeout:
             return EndReason.NO_SPEECH
         if self.frames >= self._max:
-            return EndReason.MAX_LENGTH
+            return EndReason.MAX_LENGTH if self.heard_speech else EndReason.NO_SPEECH
         return None

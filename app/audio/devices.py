@@ -47,7 +47,7 @@ def supports(device_index: int, samplerate: int, channels: int) -> bool:
             dtype="int16",
         )
         return True
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - PortAudio raises many types; all mean "no"
         log.debug("device.unsupported", index=device_index, error=str(exc))
         return False
 
@@ -55,7 +55,7 @@ def supports(device_index: int, samplerate: int, channels: int) -> bool:
 def default_input_index() -> int | None:
     try:
         index = sd.default.device[0]
-    except Exception:
+    except Exception:  # noqa: BLE001 - no default device is a normal state
         return None
     return index if isinstance(index, int) and index >= 0 else None
 

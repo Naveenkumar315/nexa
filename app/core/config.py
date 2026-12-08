@@ -44,11 +44,31 @@ class Settings(BaseSettings):
     end_silence_seconds: float = Field(default=1.0, gt=0)
     command_start_timeout_seconds: float = Field(default=4.0, gt=0)
     max_command_seconds: float = Field(default=15.0, gt=0)
+    # Speech needed before a recording counts as a command. Filters out knocks
+    # and coughs, which Whisper would otherwise "transcribe" as words.
+    min_speech_seconds: float = Field(default=0.25, ge=0)
 
-    # Speech-to-text (faster-whisper, on the CPU)
-    stt_model: str = "small"
+    # Play a short chime when the wake word is heard, so you know to speak.
+    wake_chime: bool = True
+
+    # Speech-to-text. "groq" = Whisper large-v3 on Groq, falling back to local
+    # faster-whisper if Groq fails; "local" = faster-whisper only (offline).
+    stt_provider: Literal["groq", "local"] = "groq"
+    stt_fallback: bool = True
     # Language code such as "en"; empty means detect it from each recording.
     stt_language: str | None = "en"
+    # Spellings Whisper should prefer: agent names, tech terms, places. Blank = none.
+    stt_prompt: str | None = (
+        "Jarvis, Arya, Tyrion, Varys, Sam, Bran, Hodor. "
+        "LangGraph, FastAPI, React, Node.js, Python, GenAI, LLM, RAG, LinkedIn. "
+        "Chennai, Bengaluru, Germany, Netherlands."
+    )
+    # Groq
+    stt_groq_model: str = "whisper-large-v3"
+    stt_timeout_seconds: float = Field(default=8.0, gt=0)
+    stt_max_retries: int = Field(default=1, ge=0)
+    # Local faster-whisper, on the CPU
+    stt_model: str = "small"
     stt_compute_type: str = "int8"
     stt_beam_size: int = Field(default=5, ge=1)
 
@@ -69,16 +89,29 @@ class Settings(BaseSettings):
     def _upper_log_level(cls, v: object) -> object:
         return v.upper() if isinstance(v, str) else v
 
+    @field_validator("stt_prompt", mode="before")
+    @classmethod
+    def _blank_is_none(cls, v: object) -> object:
+        return None if isinstance(v, str) and not v.strip() else v
+
     @field_validator("stt_language", mode="before")
     @classmethod
-    def _blank_language_is_auto(cls, v: object) -> object:
-        return None if isinstance(v, str) and not v.strip() else v
+    def _language_code(cls, v: object) -> object:
+        # "EN" -> "en"; blank or "auto" -> None, meaning detect it per recording.
+        if isinstance(v, str):
+            v = v.strip().lower()
+            return None if v in ("", "auto") else v
+        return v
 
     @field_validator("groq_api_key", "gemini_api_key", mode="before")
     @classmethod
     def _blank_key_is_unset(cls, v: object) -> object:
-        # `GROQ_API_KEY=` in .env means "not configured", not an empty key.
-        return None if isinstance(v, str) and not v.strip() else v
+        # `GROQ_API_KEY=` in .env means "not configured", not an empty key. Stray
+        # spaces around a pasted key would make an invalid HTTP header.
+        if isinstance(v, str):
+            v = v.strip()
+            return v or None
+        return v
 
     @field_validator("project_root", "data_dir", "logs_dir", "models_dir")
     @classmethod

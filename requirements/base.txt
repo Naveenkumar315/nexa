@@ -9,3 +9,4 @@ openwakeword
 onnxruntime
 truststore
 faster-whisper
+httpx

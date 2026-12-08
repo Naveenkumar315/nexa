@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from app.audio.chime import play_chime
 from app.audio.devices import resolve_input_device
 from app.audio.endpointer import Endpointer, EndReason
 from app.audio.microphone import Microphone, rms_dbfs
@@ -17,7 +18,9 @@ from app.audio.vad import SpeechDetector
 from app.audio.wake_word import WakeWordDetector
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
-from app.stt.transcriber import from_settings as load_transcriber
+from app.stt.base import TranscriptionError
+from app.stt.cleanup import clean_transcript
+from app.stt.factory import build_transcriber
 
 log = get_logger(__name__)
 
@@ -45,12 +48,12 @@ def next_file_number(folder: Path) -> int:
     return max(numbers, default=0) + 1
 
 
-def log_transcript(path: Path, wav_name: str, text: str, seconds: float) -> None:
+def log_transcript(path: Path, wav_name: str, text: str, seconds: float, engine: str) -> None:
     """Append one line per command, so every result can be read back later."""
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with path.open("a", encoding="utf-8") as f:
-        f.write(f'{stamp}  {wav_name}  {seconds:4.1f}s  "{text}"\n')
+        f.write(f'{stamp}  {wav_name}  {seconds:4.1f}s  {engine:<5}  "{text}"\n')
 
 
 def main() -> None:
@@ -71,7 +74,7 @@ def main() -> None:
     detector = WakeWordDetector(threshold=settings.wake_word_threshold)
     detector.reset()
     speech = SpeechDetector()
-    transcriber = load_transcriber()
+    transcriber = build_transcriber(settings)
 
     recordings = settings.data_dir / "recordings"
     transcripts = settings.logs_dir / "transcripts.log"
@@ -91,6 +94,7 @@ def main() -> None:
     print(f"\nDevice:    {label}")
     print(f"Threshold: {settings.wake_word_threshold}")
     print(f"Silence:   {settings.end_silence_seconds}s ends a command")
+    print(f"STT:       {transcriber.name}")
     print(f"Results:   {transcripts}")
     print("\nSay the wake word, then your command. Ctrl+C to stop.\n")
 
@@ -117,6 +121,8 @@ def main() -> None:
                     )
 
                     if score >= settings.wake_word_threshold:
+                        if settings.wake_chime:
+                            play_chime()
                         detections += 1
                         clip = f"{file_number:03d}"
                         file_number += 1
@@ -132,6 +138,7 @@ def main() -> None:
                             end_silence_seconds=settings.end_silence_seconds,
                             start_timeout_seconds=settings.command_start_timeout_seconds,
                             max_seconds=settings.max_command_seconds,
+                            min_speech_seconds=settings.min_speech_seconds,
                         )
                         speech.reset()
                     continue
@@ -169,16 +176,32 @@ def main() -> None:
 
                     # Blocks the loop for a second or two. Frames keep queuing in the
                     # Microphone meanwhile (up to 16 s), so no audio is lost.
-                    transcript = transcriber.transcribe(audio, settings.sample_rate)
-                    heard = transcript.text or "(no words recognised)"
-                    print(f'  >>> YOU SAID  "{heard}"  ({transcript.elapsed_seconds:.1f}s)\n')
-                    log_transcript(transcripts, out.name, heard, seconds)
-                    log.info(
-                        "command.transcribed",
-                        text=transcript.text,
-                        file=out.name,
-                        seconds=round(transcript.elapsed_seconds, 2),
-                    )
+                    try:
+                        transcript = transcriber.transcribe(audio, settings.sample_rate)
+                    except TranscriptionError as exc:
+                        print(f"  !!! could not transcribe: {exc}\n")
+                        log.error("command.transcription_failed", file=out.name, error=str(exc))
+                    else:
+                        text = clean_transcript(transcript.text, settings.stt_prompt)
+                        if text:
+                            heard = text
+                        elif transcript.text:
+                            heard = "(only the wake word: say the command after the chime)"
+                        else:
+                            heard = "(no words recognised)"
+                        print(
+                            f'  >>> YOU SAID  "{heard}"  '
+                            f"({transcript.engine}, {transcript.elapsed_seconds:.1f}s)\n"
+                        )
+                        log_transcript(transcripts, out.name, heard, seconds, transcript.engine)
+                        log.info(
+                            "command.transcribed",
+                            text=text,
+                            raw=transcript.text,
+                            engine=transcript.engine,
+                            file=out.name,
+                            seconds=round(transcript.elapsed_seconds, 2),
+                        )
 
                 # Back to waiting for the wake word, with fresh model state.
                 command = None
